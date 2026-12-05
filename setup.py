@@ -154,8 +154,8 @@ def prepare(skip_submodules=False):
                         success = true;
                     }
                 }'''),
-        ('                if(!cancelled[0])',
-         '                if(!cancelled.get())'),
+        ('            } catch (IOException e) {\n                if(!cancelled[0])',
+         '            } catch (IOException | RuntimeException e) {\n                success = false;\n                if(!cancelled.get())'),
         ('            if(cancelled[0])\n                return;',
          '''            if(cancelled.get()) {
                 // SAF target may contain a partial export. Never report it as complete.
