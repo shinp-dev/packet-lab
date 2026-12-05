@@ -111,6 +111,77 @@ def prepare(skip_submodules=False):
         ('        ContextCompat.startForegroundService(mContext, intent);\n        if(mListener != null)\n            mListener.onCaptureStartResult(true);',
          '        if (mContext instanceof PacketCaptureActivity && !PacketOverlayService.isStartPending()) {\n            captureStartFailed();\n            return;\n        }\n        try {\n            ContextCompat.startForegroundService(mContext, intent);\n        } catch (RuntimeException e) {\n            Log.e(TAG, "Cannot start capture service", e);\n            captureStartFailed();\n            return;\n        }\n        if(mListener != null)\n            mListener.onCaptureStartResult(true);'),
     ])
+    # Keep upstream's long-press selection/filtering and document picker.
+    patch(JAVA + "/adapters/ConnectionsAdapter.java", [
+        ('    public String dumpConnectionsCsv(boolean selectedOnly) {',
+         '''    public java.util.ArrayList<ConnectionDescriptor> packetLabExportSelection(boolean selectedOnly) {
+        java.util.ArrayList<ConnectionDescriptor> result = new java.util.ArrayList<>();
+        ConnectionsRegister register = CaptureService.getConnsRegister();
+        if (register == null) return result;
+        synchronized (register) {
+            for (int i = 0; i < getItemCount(); i++) {
+                ConnectionDescriptor c = getItem(i);
+                if (c != null && (!selectedOnly || mSelectedItems.contains(c.incr_id))) result.add(c);
+            }
+        }
+        return result;
+    }
+
+    public String dumpConnectionsCsv(boolean selectedOnly) {'''),
+    ])
+    patch(JAVA + "/fragments/ConnectionsFragment.java", [
+        ('    private Uri mCsvFname;',
+         '    private Uri mCsvFname;\n    private com.emanuelef.remote_capture.PacketLabExport.Options mPacketLabExport;'),
+        ('        String dump = mAdapter.dumpConnectionsCsv(mActionMode != null);',
+         '''        final com.emanuelef.remote_capture.PacketLabExport.Options options = mPacketLabExport;
+        mPacketLabExport = null;
+        if (options == null) {
+            mCsvFname = null;
+            Utils.showToast(requireContext(), R.string.cannot_write_file);
+            return;
+        }
+        final Context exportContext = requireContext().getApplicationContext();'''),
+        ('        final boolean[] cancelled = {false};',
+         '        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);'),
+        ('            Log.i(TAG, "Abort CSV export");\n            cancelled[0] = true;',
+         '            Log.i(TAG, "Abort CSV export");\n            cancelled.set(true);'),
+        ('            Log.i(TAG, "Abort CSV export (back button)");\n            cancelled[0] = true;',
+         '            Log.i(TAG, "Abort CSV export (back button)");\n            cancelled.set(true);'),
+        ('                OutputStream stream = requireActivity().getContentResolver().openOutputStream(csvFname, "rwt");\n\n                if(stream != null) {\n                    stream.write(dump.getBytes(StandardCharsets.UTF_8));\n                    stream.close();\n                    success = true;\n                }',
+         '''                try (OutputStream stream = exportContext.getContentResolver().openOutputStream(csvFname, "rwt")) {
+                    if (stream != null) {
+                        com.emanuelef.remote_capture.PacketLabExport.write(exportContext, stream, options);
+                        success = true;
+                    }
+                }'''),
+        ('            } catch (IOException e) {\n                if(!cancelled[0])',
+         '            } catch (IOException | RuntimeException e) {\n                success = false;\n                if(!cancelled.get())'),
+        ('            if(cancelled[0])\n                return;',
+         '''            if(cancelled.get()) {
+                // SAF target may contain a partial export. Never report it as complete.
+                handler.post(() -> Toast.makeText(exportContext,
+                        "保存を中止しました。未完成ファイルが残る場合があります。", Toast.LENGTH_LONG).show());
+                return;
+            }'''),
+        ('            final Utils.UriStat stat = result ? Utils.getUriStat(requireContext(), csvFname) : null;',
+         '            final Utils.UriStat stat = result ? Utils.getUriStat(exportContext, csvFname) : null;\n            executor.shutdown();'),
+        ('            handler.post(() -> {\n                if(mAlertDialog != null)',
+         '            handler.post(() -> {\n                if (!isAdded()) return;\n                if(mAlertDialog != null)'),
+        ('    public void openFileSelector() {\n        boolean noFileDialog = false;\n        String fname = Utils.getExportFileName(requireContext(), "csv");',
+         '''    public void openFileSelector() {
+        com.emanuelef.remote_capture.PacketLabExport.choose(requireContext(),
+                mAdapter.packetLabExportSelection(mActionMode != null), options -> {
+                    mPacketLabExport = options;
+                    openPacketLabFileSelector();
+                });
+    }
+
+    private void openPacketLabFileSelector() {
+        boolean noFileDialog = false;
+        String fname = Utils.getExportFileName(requireContext(), mPacketLabExport.extension());'''),
+        ('            mCsvFname = null;\n        }\n    }\n\n    private void filterResult',
+         '            mCsvFname = null;\n            mPacketLabExport = null;\n        }\n    }\n\n    private void filterResult'),
+    ])
     for p in (ROOT / "overlay-src").glob("*.java"):
         shutil.copyfile(p, TARGET / JAVA / p.name)
     shutil.copyfile(ROOT / "overlay-src/packet_lab_icon.xml",
